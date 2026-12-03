@@ -158,7 +158,7 @@ export function createSeededAssessments(): {
       publishedAt: pubDate.toISOString(),
       expiresAt: expDate.toISOString(),
       durationMinutes: 60,
-      isPublished: true,
+      isPublished: false,
       version: 1,
       config: { ...DEFAULT_ASSESSMENT_CONFIG },
       rounds: {

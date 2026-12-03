@@ -347,7 +347,7 @@ Return ONLY valid JSON matching:
     publishedAt: createdAt,
     expiresAt: expiry.toISOString(),
     durationMinutes: body.durationMinutes ?? 60,
-    isPublished: true,
+    isPublished: false,
     version: 1,
     config,
     rounds: {

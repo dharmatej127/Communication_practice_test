@@ -89,9 +89,13 @@ export function isDuplicateQuestion(
 }
 
 export interface DuplicateReportItem {
+  id: string;
   assessmentA: string;
   assessmentB: string;
+  assessmentBId: string;
+  questionIdB: string;
   category: string;
+  categoryKey: 'sentence_reading' | 'sentence_repeating' | 'jam' | 'storytelling';
   questionA: string;
   questionB: string;
   similarity: number;
@@ -102,38 +106,56 @@ export function findDuplicatesInLibrary(
   threshold = 0.78
 ): DuplicateReportItem[] {
   const items: Array<{
+    assessmentId: string;
     assessmentTitle: string;
+    questionId: string;
     category: string;
+    categoryKey: 'sentence_reading' | 'sentence_repeating' | 'jam' | 'storytelling';
     text: string;
   }> = [];
 
   for (const a of assessments) {
     for (const q of a.rounds.sentenceReading) {
       items.push({
+        assessmentId: a.id,
         assessmentTitle: a.title,
+        questionId: q.id,
         category: 'Sentence Reading',
+        categoryKey: 'sentence_reading',
         text: q.text,
       });
     }
     for (const q of a.rounds.sentenceRepeating) {
       items.push({
+        assessmentId: a.id,
         assessmentTitle: a.title,
+        questionId: q.id,
         category: 'Sentence Repeating',
+        categoryKey: 'sentence_repeating',
         text: q.text,
       });
     }
     for (const q of a.rounds.jam) {
       items.push({
+        assessmentId: a.id,
         assessmentTitle: a.title,
+        questionId: q.id,
         category: 'JAM Topic',
+        categoryKey: 'jam',
         text: q.text,
       });
     }
-    items.push({
-      assessmentTitle: a.title,
-      category: 'Storytelling',
-      text: a.rounds.storytelling.text,
-    });
+    const stories = a.rounds.stories ?? [a.rounds.storytelling];
+    for (const st of stories) {
+      items.push({
+        assessmentId: a.id,
+        assessmentTitle: a.title,
+        questionId: st.id,
+        category: 'Storytelling',
+        categoryKey: 'storytelling',
+        text: st.text,
+      });
+    }
   }
 
   const duplicates: DuplicateReportItem[] = [];
@@ -143,9 +165,13 @@ export function findDuplicatesInLibrary(
       const sim = textSimilarity(items[i].text, items[j].text);
       if (sim >= threshold) {
         duplicates.push({
+          id: `${items[i].questionId}__${items[j].questionId}`,
           assessmentA: items[i].assessmentTitle,
           assessmentB: items[j].assessmentTitle,
+          assessmentBId: items[j].assessmentId,
+          questionIdB: items[j].questionId,
           category: items[i].category,
+          categoryKey: items[i].categoryKey,
           questionA: items[i].text,
           questionB: items[j].text,
           similarity: Number(sim.toFixed(2)),

@@ -8,8 +8,12 @@ export interface SeedStory {
   }>;
 }
 
-// 30 medium-level, clear stories (65-90 words each, ~30 to 40 seconds spoken audio)
-export const SEED_STORIES: SeedStory[] = [
+import { EXTRA_STORIES_PART2 } from './seed-stories-part2';
+import { EXTRA_STORIES_PART3 } from './seed-stories-part3';
+import { EXTRA_STORIES_PART4 } from './seed-stories-part4';
+
+// 150 unique medium-level, clear stories (65-85 words each, ~30 seconds spoken audio)
+const BASE_STORIES: SeedStory[] = [
   {
     text: 'During her summer internship at a software company in Pune, Ananya felt confused by the technical words used in morning meetings. Instead of staying quiet, she wrote down every new term in a notebook and asked her mentor, Rajesh, to explain them after lunch. Within two weeks, she understood the whole workflow and even spotted a small billing bug. Her manager praised her curiosity and invited her for a full-time interview.',
     mcqs: [
@@ -1043,4 +1047,11 @@ export const SEED_STORIES: SeedStory[] = [
       },
     ],
   },
+];
+
+export const SEED_STORIES: SeedStory[] = [
+  ...BASE_STORIES,
+  ...EXTRA_STORIES_PART2,
+  ...EXTRA_STORIES_PART3,
+  ...EXTRA_STORIES_PART4,
 ];
