@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Download,
   Eye,
+  EyeOff,
+  FileText,
   Loader2,
   Lock,
   LogOut,
@@ -15,6 +17,7 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -72,6 +75,13 @@ export default function AdminClient() {
   const [duplicates, setDuplicates] = useState<DuplicateReportItem[] | null>(
     null
   );
+  const [replacingDupId, setReplacingDupId] = useState<string | null>(null);
+  const [selectedDupIds, setSelectedDupIds] = useState<Set<string>>(new Set());
+  const [selectedAssessmentIds, setSelectedAssessmentIds] = useState<Set<string>>(
+    new Set()
+  );
+  const [bulkReplacing, setBulkReplacing] = useState(false);
+  const stopBulkReplaceRef = useRef(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [undoToast, setUndoToast] = useState<{
     message: string;
@@ -237,9 +247,9 @@ export default function AdminClient() {
         return;
       }
 
-      setPreviewAssessment(data.assessment);
+      setPreviewAssessment({ ...data.assessment, isPublished: false });
       setStatusMsg(
-        `Preview ready (generated via ${data.providerUsed}). Review and click Publish.`
+        `Preview ready (generated via ${data.providerUsed}). Review and add it (starts Hidden by default).`
       );
     } catch {
       setStatusMsg('Network error while generating assessment.');
@@ -291,11 +301,53 @@ export default function AdminClient() {
   };
 
   const handleTogglePublish = (id: string) => {
+    const target = assessments.find((a) => a.id === id);
     const updated = assessments.map((a) =>
       a.id === id ? { ...a, isPublished: !a.isPublished } : a
     );
     setAssessments(updated);
     saveAssessments(updated);
+    if (target) {
+      setStatusMsg(
+        target.isPublished
+          ? `Hid "${target.title}" from the student side.`
+          : `Unhid "${target.title}" — now visible on the student side.`
+      );
+    }
+  };
+
+  const toggleAssessmentSelection = (id: string) => {
+    setSelectedAssessmentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllAssessments = () => {
+    if (selectedAssessmentIds.size === assessments.length) {
+      setSelectedAssessmentIds(new Set());
+    } else {
+      setSelectedAssessmentIds(new Set(assessments.map((a) => a.id)));
+    }
+  };
+
+  const handleBulkSetVisibility = (makeVisible: boolean) => {
+    if (selectedAssessmentIds.size === 0) return;
+    let changed = 0;
+    const updated = assessments.map((a) => {
+      if (!selectedAssessmentIds.has(a.id)) return a;
+      changed += 1;
+      return { ...a, isPublished: makeVisible };
+    });
+    setAssessments(updated);
+    saveAssessments(updated);
+    setStatusMsg(
+      makeVisible
+        ? `Unhid ${changed} selected assessment(s) — now displayed on the student side.`
+        : `Hid ${changed} selected assessment(s) — hidden from the student side.`
+    );
   };
 
   const handleDeleteAssessment = (id: string) => {
@@ -303,6 +355,11 @@ export default function AdminClient() {
     const updated = assessments.filter((a) => a.id !== id);
     setAssessments(updated);
     saveAssessments(updated);
+    setSelectedAssessmentIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
     startUndoCountdown({
       message: 'This assessment will be deleted.',
       type: 'delete',
@@ -313,6 +370,262 @@ export default function AdminClient() {
   const handleRunDuplicateCheck = () => {
     const report = findDuplicatesInLibrary(assessments, 0.78);
     setDuplicates(report);
+    setSelectedDupIds(new Set());
+  };
+
+  const toggleDupSelection = (id: string) => {
+    setSelectedDupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllDups = () => {
+    if (!duplicates) return;
+    if (selectedDupIds.size === duplicates.length) {
+      setSelectedDupIds(new Set());
+    } else {
+      setSelectedDupIds(new Set(duplicates.map((d) => d.id)));
+    }
+  };
+
+  const handleStaySelected = () => {
+    if (!duplicates || selectedDupIds.size === 0) return;
+    const count = selectedDupIds.size;
+    setDuplicates((prev) =>
+      prev ? prev.filter((item) => !selectedDupIds.has(item.id)) : null
+    );
+    setSelectedDupIds(new Set());
+    setStatusMsg(`Kept ${count} selected duplicate item(s) unchanged (Stay All).`);
+  };
+
+  const handleStopBulkReplace = () => {
+    stopBulkReplaceRef.current = true;
+  };
+
+  const handleReplaceSelected = async () => {
+    if (!duplicates || selectedDupIds.size === 0 || bulkReplacing) return;
+    setBulkReplacing(true);
+    stopBulkReplaceRef.current = false;
+    const targets = duplicates.filter((d) => selectedDupIds.has(d.id));
+    let workingAssessments = [...assessments];
+    let replacedCount = 0;
+
+    try {
+      for (const dup of targets) {
+        if (stopBulkReplaceRef.current) {
+          break;
+        }
+        setReplacingDupId(dup.id);
+        const existingTexts = workingAssessments.flatMap((a) => [
+          ...a.rounds.sentenceReading.map((q) => q.text),
+          ...a.rounds.sentenceRepeating.map((q) => q.text),
+          ...a.rounds.jam.map((q) => q.text),
+          ...(a.rounds.stories ?? [a.rounds.storytelling]).map((s) => s.text),
+        ]);
+
+        const res = await fetch('/api/replace-question', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            categoryKey: dup.categoryKey,
+            duplicateText: dup.questionB,
+            existingTexts,
+            provider: settings?.aiProvider,
+          }),
+        });
+
+        const data = (await res.json()) as {
+          text?: string;
+          mcqs?: Array<{
+            question: string;
+            options: [string, string, string, string];
+            correctIndex: number;
+            explanation: string;
+          }>;
+        };
+
+        if (!res.ok || !data.text) continue;
+
+        workingAssessments = workingAssessments.map((a) => {
+          if (a.id !== dup.assessmentBId) return a;
+          const r = { ...a.rounds };
+
+          if (dup.categoryKey === 'sentence_reading') {
+            r.sentenceReading = r.sentenceReading.map((q) =>
+              q.id === dup.questionIdB ? { ...q, text: data.text! } : q
+            );
+          } else if (dup.categoryKey === 'sentence_repeating') {
+            r.sentenceRepeating = r.sentenceRepeating.map((q) =>
+              q.id === dup.questionIdB ? { ...q, text: data.text! } : q
+            );
+          } else if (dup.categoryKey === 'jam') {
+            r.jam = r.jam.map((q) =>
+              q.id === dup.questionIdB ? { ...q, text: data.text! } : q
+            );
+          } else if (dup.categoryKey === 'storytelling') {
+            const newMcqs = (data.mcqs ?? []).map((m, idx) => ({
+              id: `${dup.questionIdB}-mcq-${idx + 1}`,
+              question: m.question,
+              options: m.options,
+              correctIndex: Number(m.correctIndex) || 0,
+              explanation: m.explanation || '',
+            }));
+            const currentStories = r.stories ?? [r.storytelling];
+            const nextStories = currentStories.map((st) =>
+              st.id === dup.questionIdB
+                ? {
+                    ...st,
+                    text: data.text!,
+                    mcqs: newMcqs.length > 0 ? newMcqs : st.mcqs,
+                  }
+                : st
+            );
+            r.stories = nextStories;
+            if (r.storytelling.id === dup.questionIdB) {
+              r.storytelling = nextStories[0];
+            }
+          }
+          return { ...a, rounds: r };
+        });
+
+        replacedCount += 1;
+
+        // Immediately update assessments, duplicates list, and selected count after each replacement
+        setAssessments(workingAssessments);
+        saveAssessments(workingAssessments);
+        setDuplicates((prev) =>
+          prev ? prev.filter((item) => item.id !== dup.id) : null
+        );
+        setSelectedDupIds((prev) => {
+          const next = new Set(prev);
+          next.delete(dup.id);
+          return next;
+        });
+      }
+
+      setStatusMsg(
+        stopBulkReplaceRef.current
+          ? `Stopped after replacing ${replacedCount} duplicate item(s).`
+          : `Replaced ${replacedCount} selected duplicate item(s) with new generated content.`
+      );
+    } catch {
+      setStatusMsg('Network error during bulk replacement.');
+    } finally {
+      setReplacingDupId(null);
+      setBulkReplacing(false);
+      stopBulkReplaceRef.current = false;
+    }
+  };
+
+  const handleStayDuplicate = (dup: DuplicateReportItem) => {
+    setDuplicates((prev) =>
+      prev ? prev.filter((item) => item.id !== dup.id) : null
+    );
+    setStatusMsg(
+      `Kept existing ${dup.category} in ${dup.assessmentB} (Stay).`
+    );
+  };
+
+  const handleReplaceDuplicate = async (dup: DuplicateReportItem) => {
+    if (replacingDupId) return;
+    setReplacingDupId(dup.id);
+    try {
+      const existingTexts = assessments.flatMap((a) => [
+        ...a.rounds.sentenceReading.map((q) => q.text),
+        ...a.rounds.sentenceRepeating.map((q) => q.text),
+        ...a.rounds.jam.map((q) => q.text),
+        ...(a.rounds.stories ?? [a.rounds.storytelling]).map((s) => s.text),
+      ]);
+
+      const res = await fetch('/api/replace-question', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          categoryKey: dup.categoryKey,
+          duplicateText: dup.questionB,
+          existingTexts,
+          provider: settings?.aiProvider,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        text?: string;
+        mcqs?: Array<{
+          question: string;
+          options: [string, string, string, string];
+          correctIndex: number;
+          explanation: string;
+        }>;
+        providerUsed?: string;
+      };
+
+      if (!res.ok || !data.text) {
+        setStatusMsg('Could not generate a replacement right now.');
+        return;
+      }
+
+      const updatedAssessments = assessments.map((a) => {
+        if (a.id !== dup.assessmentBId) return a;
+        const r = { ...a.rounds };
+
+        if (dup.categoryKey === 'sentence_reading') {
+          r.sentenceReading = r.sentenceReading.map((q) =>
+            q.id === dup.questionIdB ? { ...q, text: data.text! } : q
+          );
+        } else if (dup.categoryKey === 'sentence_repeating') {
+          r.sentenceRepeating = r.sentenceRepeating.map((q) =>
+            q.id === dup.questionIdB ? { ...q, text: data.text! } : q
+          );
+        } else if (dup.categoryKey === 'jam') {
+          r.jam = r.jam.map((q) =>
+            q.id === dup.questionIdB ? { ...q, text: data.text! } : q
+          );
+        } else if (dup.categoryKey === 'storytelling') {
+          const newMcqs = (data.mcqs ?? []).map((m, idx) => ({
+            id: `${dup.questionIdB}-mcq-${idx + 1}`,
+            question: m.question,
+            options: m.options,
+            correctIndex: Number(m.correctIndex) || 0,
+            explanation: m.explanation || '',
+          }));
+
+          const currentStories = r.stories ?? [r.storytelling];
+          const nextStories = currentStories.map((st) =>
+            st.id === dup.questionIdB
+              ? {
+                  ...st,
+                  text: data.text!,
+                  mcqs: newMcqs.length > 0 ? newMcqs : st.mcqs,
+                }
+              : st
+          );
+          r.stories = nextStories;
+          if (r.storytelling.id === dup.questionIdB) {
+            r.storytelling = nextStories[0];
+          }
+        }
+
+        return { ...a, rounds: r };
+      });
+
+      setAssessments(updatedAssessments);
+      saveAssessments(updatedAssessments);
+
+      // Re-run duplicate check or remove resolved item
+      setDuplicates((prev) =>
+        prev ? prev.filter((item) => item.id !== dup.id) : null
+      );
+      setStatusMsg(
+        `Replaced duplicate ${dup.category} in ${dup.assessmentB} (${data.providerUsed ?? 'AI'}).`
+      );
+    } catch {
+      setStatusMsg('Network error while replacing duplicate.');
+    } finally {
+      setReplacingDupId(null);
+    }
   };
 
   const handleExportReport = () => {
@@ -519,7 +832,7 @@ export default function AdminClient() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <span className="text-xs font-bold uppercase text-indigo-700">
-                      Assessment Preview (Unpublished)
+                      Assessment Preview (Hidden by Default)
                     </span>
                     <input
                       type="text"
@@ -547,7 +860,7 @@ export default function AdminClient() {
                       className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
-                      Publish Assessment
+                      Add Assessment (Hidden)
                     </button>
                   </div>
                 </div>
@@ -587,78 +900,214 @@ export default function AdminClient() {
               </div>
             )}
 
-            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-              <table className="w-full text-left text-xs sm:text-sm">
-                <thead className="bg-slate-50 text-slate-500 text-xs uppercase">
-                  <tr>
-                    <th className="px-4 py-3">#</th>
-                    <th className="px-4 py-3">Assessment Title</th>
-                    <th className="px-4 py-3">Published</th>
-                    <th className="px-4 py-3">Expires</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {assessments.map((a) => (
-                    <tr key={a.id}>
-                      <td className="px-4 py-3 font-bold text-slate-500">
-                        {a.number}
-                      </td>
-                      <td className="px-4 py-3">
-                        <input
-                          type="text"
-                          value={a.title}
-                          onChange={(e) =>
-                            handleRenameAssessment(a.id, e.target.value)
-                          }
-                          className="w-full max-w-xs px-2.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-blue-500 focus:outline-none font-medium text-slate-900"
-                        />
-                      </td>
-                      <td className="px-4 py-3 text-slate-500">
-                        {new Date(a.publishedAt).toLocaleDateString()}
-                      </td>
-                      <td className="px-4 py-3 text-slate-500">
-                        {new Date(a.expiresAt).toLocaleDateString()}
-                      </td>
-                      <td className="px-4 py-3">
+            {assessments.length > 0 && (() => {
+              const selectedAssessments = assessments.filter((a) =>
+                selectedAssessmentIds.has(a.id)
+              );
+              const selectedCount = selectedAssessments.length;
+              const hiddenTotal = assessments.filter((a) => !a.isPublished).length;
+              const visibleTotal = assessments.length - hiddenTotal;
+              const anySelectedHidden = selectedAssessments.some(
+                (a) => !a.isPublished
+              );
+              const anySelectedVisible = selectedAssessments.some(
+                (a) => a.isPublished
+              );
+
+              return (
+                <div className="bg-white rounded-2xl border border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={
+                          assessments.length > 0 &&
+                          selectedAssessmentIds.size === assessments.length
+                        }
+                        onChange={toggleSelectAllAssessments}
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                      />
+                      Select All ({assessments.length})
+                    </label>
+                    <span className="text-xs text-slate-500">
+                      {selectedCount} selected &bull; {hiddenTotal} hidden,{' '}
+                      {visibleTotal} visible
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {selectedCount === 0 ? (
+                      <>
                         <button
                           type="button"
-                          onClick={() => handleTogglePublish(a.id)}
-                          className={`px-2.5 py-0.5 rounded-full text-xs font-semibold cursor-pointer ${
-                            a.isPublished
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-slate-100 text-slate-500'
-                          }`}
+                          disabled
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-100 text-slate-400 text-xs font-semibold cursor-not-allowed"
                         >
-                          {a.isPublished ? 'Published' : 'Hidden'}
+                          <Eye className="w-3.5 h-3.5" />
+                          Unhide All (0)
                         </button>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-3">
+                        <button
+                          type="button"
+                          disabled
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-400 text-xs font-semibold cursor-not-allowed"
+                        >
+                          <EyeOff className="w-3.5 h-3.5" />
+                          Hide All (0)
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {anySelectedHidden && (
                           <button
                             type="button"
-                            onClick={() => handleDeleteAssessment(a.id)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:text-red-700 hover:underline cursor-pointer"
-                            title="Delete Assessment"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Delete
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setInspectAssessment(a)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+                            onClick={() => handleBulkSetVisibility(true)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
-                            Open
+                            Unhide All ({selectedCount})
                           </button>
-                        </div>
-                      </td>
+                        )}
+                        {anySelectedVisible && (
+                          <button
+                            type="button"
+                            onClick={() => handleBulkSetVisibility(false)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            <EyeOff className="w-3.5 h-3.5" />
+                            Hide All ({selectedCount})
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-slate-50 text-slate-500 text-xs uppercase">
+                    <tr>
+                      <th className="px-4 py-3 w-10">
+                        <input
+                          type="checkbox"
+                          checked={
+                            assessments.length > 0 &&
+                            selectedAssessmentIds.size === assessments.length
+                          }
+                          onChange={toggleSelectAllAssessments}
+                          aria-label="Select all assessments"
+                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                        />
+                      </th>
+                      <th className="px-3 py-3">#</th>
+                      <th className="px-4 py-3">Assessment Title</th>
+                      <th className="px-4 py-3">Published</th>
+                      <th className="px-4 py-3">Expires</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {assessments.map((a) => {
+                      const isSelected = selectedAssessmentIds.has(a.id);
+                      return (
+                        <tr
+                          key={a.id}
+                          className={isSelected ? 'bg-blue-50/50' : ''}
+                        >
+                          <td className="px-4 py-3">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleAssessmentSelection(a.id)}
+                              aria-label={`Select ${a.title}`}
+                              className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                            />
+                          </td>
+                          <td className="px-3 py-3 font-bold text-slate-500">
+                            {a.number}
+                          </td>
+                          <td className="px-4 py-3">
+                            <input
+                              type="text"
+                              value={a.title}
+                              onChange={(e) =>
+                                handleRenameAssessment(a.id, e.target.value)
+                              }
+                              className="w-full max-w-xs px-2.5 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-blue-500 focus:outline-none font-medium text-slate-900"
+                            />
+                          </td>
+                          <td className="px-4 py-3 text-slate-500">
+                            {new Date(a.publishedAt).toLocaleDateString()}
+                          </td>
+                          <td className="px-4 py-3 text-slate-500">
+                            {new Date(a.expiresAt).toLocaleDateString()}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                                a.isPublished
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-slate-100 text-slate-500'
+                              }`}
+                            >
+                              {a.isPublished ? 'Published' : 'Hidden'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center justify-end gap-3">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAssessment(a.id)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:text-red-700 hover:underline cursor-pointer"
+                                title="Delete Assessment"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setInspectAssessment(a)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                Open
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePublish(a.id)}
+                                title={
+                                  a.isPublished
+                                    ? 'Visible to students — click to Hide'
+                                    : 'Hidden from students — click to Unhide'
+                                }
+                                aria-label={
+                                  a.isPublished
+                                    ? `Hide ${a.title}`
+                                    : `Unhide ${a.title}`
+                                }
+                                className={`inline-flex items-center justify-center p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                                  a.isPublished
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                    : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-700'
+                                }`}
+                              >
+                                {a.isPublished ? (
+                                  <Eye className="w-4 h-4" />
+                                ) : (
+                                  <EyeOff className="w-4 h-4" />
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}
@@ -791,24 +1240,79 @@ export default function AdminClient() {
         {/* Question Bank & Duplication Report */}
         {activeTab === 'bank' && (
           <div className="space-y-4">
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 flex items-center justify-between">
-              <div>
-                <h2 className="font-bold text-slate-900">
-                  Question Duplication Report
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Checks all {assessments.length} assessments for exact or
-                  near-duplicate prompts.
-                </p>
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-bold text-slate-900">
+                    Question Duplication Report
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Checks all {assessments.length} assessments for exact or
+                    near-duplicate prompts.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRunDuplicateCheck}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Run Duplication Check
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleRunDuplicateCheck}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                Run Duplication Check
-              </button>
+
+              {duplicates && duplicates.length > 0 && (
+                <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={bulkReplacing || Boolean(replacingDupId)}
+                      checked={selectedDupIds.size === duplicates.length}
+                      onChange={toggleSelectAllDups}
+                      className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                    />
+                    Select All ({duplicates.length})
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    {bulkReplacing ? (
+                      <>
+                        <span className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-xs font-semibold">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Replacing ({selectedDupIds.size} left)...
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleStopBulkReplace}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer shadow-xs"
+                        >
+                          <Square className="w-3 h-3 fill-current" />
+                          Stop
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={selectedDupIds.size === 0 || Boolean(replacingDupId)}
+                          onClick={handleReplaceSelected}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-semibold cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Replace All ({selectedDupIds.size})
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedDupIds.size === 0 || Boolean(replacingDupId)}
+                          onClick={handleStaySelected}
+                          className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Stay All ({selectedDupIds.size})
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {duplicates !== null && (
@@ -825,17 +1329,69 @@ export default function AdminClient() {
                       <ShieldAlert className="w-4 h-4" />
                       Found {duplicates.length} potential near-duplicates:
                     </div>
-                    {duplicates.map((d, i) => (
-                      <div
-                        key={i}
-                        className="p-3 bg-amber-50 rounded-xl border border-amber-200"
-                      >
-                        <strong>
-                          {d.category} ({d.similarity * 100}% match):
-                        </strong>{' '}
-                        {d.assessmentA} vs {d.assessmentB}
-                      </div>
-                    ))}
+                    {duplicates.map((d) => {
+                      const isReplacing = replacingDupId === d.id;
+                      const isChecked = selectedDupIds.has(d.id);
+                      return (
+                        <div
+                          key={d.id}
+                          className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
+                            isChecked
+                              ? 'bg-blue-50/70 border-blue-300'
+                              : 'bg-amber-50 border-amber-200'
+                          }`}
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <input
+                              type="checkbox"
+                              disabled={bulkReplacing || Boolean(replacingDupId)}
+                              checked={isChecked}
+                              onChange={() => toggleDupSelection(d.id)}
+                              className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                              aria-label={`Select duplicate ${d.assessmentB}`}
+                            />
+                            <div className="space-y-1 min-w-0">
+                              <div>
+                                <strong>
+                                  {d.category} ({Math.round(d.similarity * 100)}%
+                                  match):
+                                </strong>{' '}
+                                {d.assessmentA} vs {d.assessmentB}
+                              </div>
+                              <p className="text-slate-600 line-clamp-2">
+                                &ldquo;{d.questionB}&rdquo;
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={Boolean(replacingDupId)}
+                              onClick={() => handleReplaceDuplicate(d)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              {isReplacing ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  Replacing...
+                                </>
+                              ) : (
+                                'Replace'
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(replacingDupId)}
+                              onClick={() => handleStayDuplicate(d)}
+                              className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                            >
+                              Stay
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

@@ -400,6 +400,12 @@ export default function DashboardClient() {
                 ))
               )}
             </div>
+          ) : filteredAssessments.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm font-medium text-slate-600">
+              {assessments.length === 0
+                ? 'No assessments are published right now.'
+                : 'No assessments found in this filter.'}
+            </div>
           ) : (
             <div
               className={

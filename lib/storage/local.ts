@@ -14,8 +14,8 @@ import { deleteStudentAudioRecordings } from '@/lib/storage/indexeddb';
 const KEYS = {
   STUDENTS: 'cts_students_v1',
   CURRENT_STUDENT_ID: 'cts_current_student_id_v1',
-  ASSESSMENTS: 'cts_assessments_v3',
-  QUESTION_BANK: 'cts_question_bank_v3',
+  ASSESSMENTS: 'cts_assessments_v5',
+  QUESTION_BANK: 'cts_question_bank_v5',
   ADMIN_SETTINGS: 'cts_admin_settings_v1',
   PROGRESS_PREFIX: 'cts_progress_v1::',
   ATTEMPTS_PREFIX: 'cts_attempts_v1::',
